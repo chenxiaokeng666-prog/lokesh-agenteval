@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentTrace, ScenarioResult, ScenarioRunSummary, SuiteReport } from '../core/types.js';
 import { renderConsole } from './console.js';
 import { renderJson } from './json.js';
+import { renderJUnit } from './index.js';
 import { renderHtml } from './html.js';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
@@ -69,6 +70,59 @@ function makeReport(): SuiteReport {
     scenarios: [good, flaky],
   };
 }
+
+describe('renderJUnit', () => {
+  it('uses the scenario verdict even with an errored attempt and stale suite totals', () => {
+    const report = makeReport();
+    report.config = { runs: 2, passThreshold: 0.5 };
+    report.scenarios = [{ ...report.scenarios[1]!, pass: true }];
+    const xml = renderJUnit(report);
+    expect(xml).toContain('tests="1" failures="0" errors="0"');
+    expect(xml.match(/<testcase /g)).toHaveLength(1);
+    expect(xml).toContain('1/2 attempts passed');
+    expect(xml).toContain('passThreshold=0.5');
+    expect(xml).not.toMatch(/<failure|<error/);
+  });
+
+  it('distinguishes a failed check, a missing recording and a run error without trace data', () => {
+    const failed = failingRun('check');
+    failed.trace = trace({
+      input: { user_message: 'PRIVATE_PROMPT' }, finalText: 'PRIVATE_ANSWER',
+      toolCalls: [{ name: 'PRIVATE_TOOL', input: { arg: 'PRIVATE_ARG' } }],
+    });
+    const error = failingRun('timeout');
+    error.trace.error = 'PRIVATE_ERROR';
+    const xml = renderJUnit({
+      ...makeReport(), replayConfig: { passThreshold: 1 },
+      scenarios: [
+        summary({ scenarioId: 'check', perRun: [failed] }),
+        summary({ scenarioId: 'missing', recordedRuns: 0, perRun: [failingRun('missing')] }),
+        summary({ scenarioId: 'timeout', perRun: [error] }),
+      ],
+    });
+    expect(xml).toContain('tests="3" failures="1" errors="2"');
+    expect(xml.match(/<testcase /g)).toHaveLength(3);
+    expect(xml.match(/<failure /g)).toHaveLength(1);
+    expect(xml.match(/<error /g)).toHaveLength(2);
+    expect(xml).toContain('Missing recording');
+    expect(xml).toContain('recordedRuns=0');
+    expect(xml).toContain('passThreshold=1');
+    expect(xml).not.toMatch(/PRIVATE_|never invoked|answer omitted|tool timeout|response text/);
+  });
+
+  it('escapes scenario names and replaces invalid XML characters without losing Unicode', () => {
+    const scenarioId = 'a<&>"\'\t\n\r\u0000\u001f\ud800\ufffe\uffff🌍';
+    const xml = renderJUnit({ ...makeReport(), scenarios: [summary({ scenarioId })] });
+    expect(xml).toContain('name="a&lt;&amp;&gt;&quot;&apos;&#9;&#10;&#13;�����🌍"');
+    expect(xml).not.toContain('passThreshold=');
+  });
+
+  it('supports an empty suite', () => {
+    const xml = renderJUnit({ ...makeReport(), scenarios: [] });
+    expect(xml).toContain('tests="0" failures="0" errors="0"');
+    expect(xml).not.toContain('<testcase ');
+  });
+});
 
 // ── renderConsole ───────────────────────────────────────────────────────────
 
